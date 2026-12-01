@@ -103,6 +103,9 @@ The long-term archive format of the collected HFP data is defined in
 converts the storage box to it day by day; see [docs/hfp-archive-converter.md](docs/hfp-archive-converter.md).
 It needs `HFP_ARCHIVE_REMOTE` (the storage box SSH target, `user@host`) in `.env`.
 
+`hfp-demo` (`src/hsl_rt_analysis/hfp_demo/`) reads the archive from Azure or a local directory and shows a
+punctuality report and a Marey chart; see [docs/hfp-demo.md](docs/hfp-demo.md).
+
 ## Data Processing Pipeline
 
 1. Data Collection
