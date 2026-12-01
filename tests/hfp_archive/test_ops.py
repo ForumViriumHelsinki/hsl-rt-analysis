@@ -1,6 +1,7 @@
 """Tests of audit, purge, status and report, and of the smaller building blocks."""
 
 import json
+import logging
 import os
 import signal
 import tarfile
@@ -57,6 +58,23 @@ def test_audit_catches_damage(done_box: Box) -> None:
     assert result["superseded raw sha256"] is False
     assert result["ok"] is False
     assert ops.audit_day(done_box.remote, done_box.settings, DAY, deep=False)["superseded raw sizes"] is False
+
+
+def test_audit_logs_the_files_that_differ(done_box: Box, caplog: pytest.LogCaptureFixture) -> None:
+    """The audit names the extra, missing and changed files, and points out macOS metadata files."""
+    day_dir = done_box.root / "hsl" / "hfp" / f"dt={DAY}"
+    (day_dir / ".__manifest.json").write_bytes(b"x")  # what Finder left on a WebDAV mount
+    (day_dir / "._part-000.parquet").write_bytes(b"x")
+    parts = sorted(day_dir.glob("part-*.parquet"))
+    parts[0].write_bytes(parts[0].read_bytes()[:-1] + b"X")
+    parts[-1].unlink()
+    with caplog.at_level(logging.WARNING):
+        result = ops.audit_day(done_box.remote, done_box.settings, DAY, deep=False)
+    assert result["parquet sha256"] is False
+    assert "2 file(s) not in the manifest: .__manifest.json, ._part-000.parquet" in caplog.text
+    assert f"1 file(s) missing: {parts[-1].name}" in caplog.text
+    assert f"1 file(s) differs: {parts[0].name}" in caplog.text
+    assert "macOS metadata" in caplog.text
 
 
 def test_purge_is_a_dry_run_and_needs_an_audit(done_box: Box) -> None:
