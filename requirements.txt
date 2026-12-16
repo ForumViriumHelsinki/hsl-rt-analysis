@@ -158,7 +158,7 @@ pydantic==2.14.4
     # via dash
 pydantic-core==2.50.5
     # via pydantic
-pydeck==0.9.3
+pydeck==0.9.4
     # via streamlit
 pyogrio==0.13.0
     # via geopandas
