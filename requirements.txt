@@ -49,7 +49,7 @@ fonttools==4.69.1
     # via matplotlib
 formulaic==1.2.2
     # via statsmodels
-geopandas==1.2.0
+geopandas==1.2.1
     # via hsl-rt-analysis (pyproject.toml)
 h11==0.16.0
     # via uvicorn
