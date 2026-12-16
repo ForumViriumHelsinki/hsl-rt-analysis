@@ -54,6 +54,7 @@ classifiers = [
 
 [project.scripts]
 hfp-archive = "hsl_rt_analysis.hfp_archive.cli:main"
+hfp-demo = "hsl_rt_analysis.hfp_demo.cli:main"
 
 [project.optional-dependencies]
 test = [
