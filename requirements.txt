@@ -130,7 +130,7 @@ packaging==26.4
     #   streamlit
 paho-mqtt==2.2.0
     # via hsl-rt-analysis (pyproject.toml)
-pandas==3.1.1
+pandas==3.1.2
     # via
     #   hsl-rt-analysis (pyproject.toml)
     #   formulaic
