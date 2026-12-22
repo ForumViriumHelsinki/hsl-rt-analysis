@@ -215,7 +215,7 @@ streamlit==1.68.0
     # via hsl-rt-analysis (pyproject.toml)
 threadpoolctl==3.8.0
     # via scikit-learn
-tqdm==4.70.1
+tqdm==4.70.2
     # via hsl-rt-analysis (pyproject.toml)
 typing-extensions==4.16.0
     # via
