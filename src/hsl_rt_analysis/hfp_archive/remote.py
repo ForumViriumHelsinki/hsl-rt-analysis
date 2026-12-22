@@ -575,8 +575,9 @@ class LocalRemote:
         Returns:
             File name mapped to hex digest.
         """
-        # Like `sha256sum dir/*` on the server, hidden files are left out.
-        entries = [e for e in self.list_entries(rel) if not e.is_dir and not e.name.startswith(".")]
+        # The storage box's restricted shell expands `dir/*` to hidden files too (seen with a Finder
+        # `.__manifest.json`), so they are included here as well.
+        entries = [e for e in self.list_entries(rel) if not e.is_dir]
         return {e.name: sha256_of(self._p(rel) / e.name) for e in entries}
 
     def sha256_file(self, rel: str) -> str:

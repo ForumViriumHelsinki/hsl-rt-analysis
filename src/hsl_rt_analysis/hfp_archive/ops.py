@@ -127,19 +127,46 @@ def _ranges(days: list[str]) -> list[tuple[str, str, int]]:
 # --- audit -------------------------------------------------------------------------------------------
 
 
-def _files_match(actual: dict[str, str], expected: list[dict[str, Any]], key: str = "name") -> bool:
+MAX_LOGGED_NAMES = 10
+
+
+def _compare(actual: dict[str, Any], want: dict[str, Any], where: str) -> bool:
+    """Compare a directory's files with the manifest and log every difference.
+
+    Args:
+        actual: File name mapped to what was found (SHA-256 or size).
+        want: File name mapped to what the manifest says.
+        where: The directory and check, for the log.
+
+    Returns:
+        True if both name sets and every value agree.
+    """
+    extra = sorted(actual.keys() - want.keys())
+    missing = sorted(want.keys() - actual.keys())
+    changed = sorted(n for n in actual.keys() & want.keys() if actual[n] != want[n])
+    for label, names in (("not in the manifest", extra), ("missing", missing), ("differs", changed)):
+        if names:
+            shown = ", ".join(names[:MAX_LOGGED_NAMES]) + (" ..." if len(names) > MAX_LOGGED_NAMES else "")
+            logger.warning("%s: %d file(s) %s: %s", where, len(names), label, shown)
+    if any(n.startswith("._") for n in extra):
+        # Finder writes these AppleDouble files when it opens a directory on a WebDAV / SMB mount.
+        logger.warning("%s: ._* files are macOS metadata, not archive data; remove them and audit again", where)
+    return not (extra or missing or changed)
+
+
+def _files_match(actual: dict[str, str], expected: list[dict[str, Any]], where: str, key: str = "name") -> bool:
     """Return whether a directory's server-side digests equal the manifest's list.
 
     Args:
         actual: Name mapped to SHA-256 on the storage box.
         expected: Manifest file entries.
+        where: The directory and check, for the log.
         key: Field holding the file name.
 
     Returns:
         True if both name sets and every digest agree.
     """
-    want = {f[key]: f["sha256"] for f in expected if not f.get("is_dir")}
-    return actual == want
+    return _compare(actual, {f[key]: f["sha256"] for f in expected if not f.get("is_dir")}, where)
 
 
 def _sizes_match(remote: Remote, rel: str, expected: list[dict[str, Any]]) -> bool:
@@ -154,7 +181,7 @@ def _sizes_match(remote: Remote, rel: str, expected: list[dict[str, Any]]) -> bo
         True if names and sizes agree.
     """
     actual = {e.name: e.size for e in remote.list_entries(rel) if not e.is_dir}
-    return actual == {f["name"]: f["size"] for f in expected if not f.get("is_dir")}
+    return _compare(actual, {f["name"]: f["size"] for f in expected if not f.get("is_dir")}, f"{rel} sizes")
 
 
 def audit_day(remote: Remote, settings: Settings, day: str, deep: bool, full: bool = False) -> dict[str, Any]:
@@ -181,7 +208,8 @@ def audit_day(remote: Remote, settings: Settings, day: str, deep: bool, full: bo
     r: dict[str, Any] = {"manifest checks": m.get("all_checks_ok") is True and m.get("schema_version") == 1}
     server = remote.sha256_dir(hfp_day(day))
     data = [*m["parquet"], *(f for f in (m.get("rejects"), m.get("repeats")) if f)]
-    r["parquet sha256"] = _files_match({k: v for k, v in server.items() if k != mf.MANIFEST_NAME}, data, "path")
+    parquet = {k: v for k, v in server.items() if k != mf.MANIFEST_NAME}
+    r["parquet sha256"] = _files_match(parquet, data, f"{hfp_day(day)} sha256", "path")
     if m.get("raw_archive"):
         r["raw tar sha256"] = remote.sha256_file(m["raw_archive"]["path"]) == m["raw_archive"]["sha256"]
     r["originals gone"] = not remote.exists(raw_day(day)) and not remote.exists(interim_day(day))
@@ -192,7 +220,7 @@ def audit_day(remote: Remote, settings: Settings, day: str, deep: bool, full: bo
         if not remote.exists(rel):
             continue  # already purged
         if full:
-            r[f"superseded {what} sha256"] = _files_match(remote.sha256_dir(rel), files)
+            r[f"superseded {what} sha256"] = _files_match(remote.sha256_dir(rel), files, f"{rel} sha256")
         else:
             r[f"superseded {what} sizes"] = _sizes_match(remote, rel, files)
     if deep:
