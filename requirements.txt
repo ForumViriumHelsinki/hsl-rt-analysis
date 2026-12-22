@@ -162,7 +162,7 @@ pydeck==0.9.4
     # via streamlit
 pyogrio==0.13.0
     # via geopandas
-pyparsing==3.3.3
+pyparsing==3.3.4
     # via matplotlib
 pyproj==3.8.0
     # via geopandas
