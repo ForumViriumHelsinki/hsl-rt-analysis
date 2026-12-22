@@ -207,7 +207,7 @@ shapely==2.2.0
     #   geopandas
 six==1.17.0
     # via python-dateutil
-starlette==1.10.0
+starlette==1.11.1
     # via streamlit
 statsmodels==0.15.0
     # via hsl-rt-analysis (pyproject.toml)
