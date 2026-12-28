@@ -183,7 +183,7 @@ requests==2.34.2
     #   streamlit
 retrying==1.4.2
     # via dash
-rpds-py==2026.9.1
+rpds-py==2026.12.2
     # via
     #   jsonschema
     #   referencing
