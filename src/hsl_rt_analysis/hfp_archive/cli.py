@@ -69,6 +69,8 @@ def setup_logging(log_level: str, log_file: Path | None = None) -> None:
         datefmt="%Y-%m-%dT%H:%M:%S",
         handlers=handlers,
     )
+    # At INFO the Azure SDK logs the headers of every request, which buries the tool's own lines.
+    logging.getLogger("azure").setLevel(max(logging.WARNING, logging.getLogger().level))
 
 
 def _day(value: str) -> str:

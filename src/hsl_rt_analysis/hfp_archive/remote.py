@@ -126,7 +126,8 @@ def parse_sha256_output(text: str, prefix: str) -> dict[str, str]:
         RemoteCommandError: If a line does not have the expected form.
     """
     result = {}
-    for line in text.splitlines():
+    # Not splitlines(): it also splits at control characters, which a corrupted route puts in a file name.
+    for line in text.split("\n"):
         if not line:
             continue
         digest, sep, path = line.partition("  ")
@@ -147,7 +148,8 @@ def parse_ls_output(text: str) -> list[RemoteEntry]:
         Directory entries without . and ..
     """
     entries = []
-    for line in text.splitlines():
+    # Not splitlines(), see parse_sha256_output.
+    for line in text.split("\n"):
         parts = line.split(None, 6)
         if len(parts) < 7 or line.startswith("total "):
             continue

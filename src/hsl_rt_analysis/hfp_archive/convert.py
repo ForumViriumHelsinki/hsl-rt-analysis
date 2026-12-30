@@ -26,7 +26,8 @@ from hsl_rt_analysis.hfp_archive.rebuild import line_sql, payload_sql, shapes_qu
 logger = logging.getLogger(__name__)
 
 SQL_DIR = files("hsl_rt_analysis.hfp_archive") / "sql"
-FILE_HOUR_RE = re.compile(r"^(.+)-(\d{4}-\d{2}-\d{2}T\d{2})\.txt(\.gz)?$")
+# The route may be empty: the collector names a file after the topic's route level, which the feed can leave empty.
+FILE_HOUR_RE = re.compile(r"^(.*)-(\d{4}-\d{2}-\d{2}T\d{2})\.txt(\.gz)?$")
 SORT_ORDER = "event_type, date_trunc('hour', tst), transport_mode, route, dir, oday, start, veh, tst"
 PARQUET_OPTS = "FORMAT parquet, COMPRESSION zstd"
 # The day is written as parts that together hold every row exactly once (C1 checks this). Sorting one part
@@ -43,10 +44,19 @@ REJECTS_NAME = "_rejects.json.gz"
 REPEATS_NAME = "_repeats.parquet"
 FILE_STATS_NAME = "file_stats.parquet"
 CONVERSION_NAME = "conversion.json"
+# The strict casts of the payload fields in stage_hour.sql, e.g. (f->>'tst')::TIMESTAMPTZ.
+CAST_RE = re.compile(r"\(f->>'([^']+)'\)::([A-Z]+)")
+# A corrupted message now and then is rejected line by line; more than this in a day means that the feed's
+# format has changed, which needs a new schema version instead.
+MAX_BAD_VALUE_LINES = 100
 
 
 class UnexpectedFileError(ValueError):
     """A day directory holds a file that is not one of the day's raw files."""
+
+
+class TooManyBadValuesError(ValueError):
+    """So many lines hold values that do not fit the schema that the feed's format must have changed."""
 
 
 @dataclass(frozen=True)
@@ -165,7 +175,62 @@ def connect(memory_limit: str, threads: int, temp_dir: Path, max_temp: str = "40
     return con
 
 
-def stage_hour(con: duckdb.DuckDBPyConnection, hour: str, hour_files: list[Path], stage_dir: Path) -> None:
+def fits_sql(stage_sql: str) -> str:
+    """Return the SQL test whether every typed value of a payload object fits its column.
+
+    It is generated from the strict casts of stage_hour.sql, so the two cannot drift apart.
+
+    Args:
+        stage_sql: Text of stage_hour.sql.
+
+    Returns:
+        Boolean SQL expression over f (the payload object) and geohash_level (topic text).
+    """
+    values = [(f"f->>'{key}'", sql_type) for key, sql_type in dict.fromkeys(CAST_RE.findall(stage_sql))]
+    values.append(("geohash_level", "TINYINT"))
+    return " AND ".join(f"(({v}) IS NULL OR TRY_CAST(({v}) AS {sql_type}) IS NOT NULL)" for v, sql_type in values)
+
+
+def _drop_hour(con: duckdb.DuckDBPyConnection) -> None:
+    """Free the text of a staged hour, however far its staging got.
+
+    Args:
+        con: DuckDB connection.
+    """
+    con.execute("DROP VIEW IF EXISTS parsed; DROP VIEW IF EXISTS raw_lines")
+    for table in ("all_lines", "hour_repeats", "keep_rows", "rejects", "file_stats", "classified"):
+        con.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+def stage_hour(con: duckdb.DuckDBPyConnection, hour: str, hour_files: list[Path], stage_dir: Path) -> int:
+    """Stage one file hour, rejecting lines whose values do not fit their column types only if there are any.
+
+    The strict casts abort on such a value. Testing every value of every line up front would slow down all
+    the hours that have none, so the test runs only when an hour has failed.
+
+    Args:
+        con: DuckDB connection.
+        hour: File hour, YYYY-MM-DDTHH.
+        hour_files: Raw files of that hour.
+        stage_dir: Directory for the staged files.
+
+    Returns:
+        Number of lines rejected because of their values.
+    """
+    try:
+        _stage_hour(con, hour, hour_files, stage_dir, "true")
+    except duckdb.ConversionException as exc:
+        logger.warning("%s: staging again, rejecting the lines whose values do not fit: %s", hour, exc)
+        _drop_hour(con)
+        _stage_hour(con, hour, hour_files, stage_dir, fits_sql(sql("stage_hour.sql")))
+    stats = f"read_parquet('{stage_dir / f'stats-{hour}.parquet'}')"
+    bad = con.sql(f"SELECT source_file, bad_values FROM {stats} WHERE bad_values > 0 ORDER BY ALL").fetchall()
+    for source_file, n in bad:
+        logger.warning("%s: %d line(s) rejected: a value does not fit its column type", source_file, n)
+    return sum(n for _, n in bad)
+
+
+def _stage_hour(con: duckdb.DuckDBPyConnection, hour: str, hour_files: list[Path], stage_dir: Path, fits: str) -> None:
     """Parse one file hour and write its staged rows, file stats, rejects and repeats to the stage directory.
 
     Args:
@@ -173,7 +238,9 @@ def stage_hour(con: duckdb.DuckDBPyConnection, hour: str, hour_files: list[Path]
         hour: File hour, YYYY-MM-DDTHH.
         hour_files: Raw files of that hour.
         stage_dir: Directory for the staged files.
+        fits: SQL test for the values of a line, see fits_sql.
     """
+    con.execute(f"CREATE OR REPLACE TEMP MACRO fits(f, geohash_level) AS ({fits})")
     con.execute("SET VARIABLE src = ?::VARCHAR[]", [[str(f) for f in hour_files]])
     con.execute(sql("stage_hour.sql"))
     # Parse once into a scratch file, then add payload_raw with SQL generated for the shapes that occur:
@@ -195,10 +262,7 @@ def stage_hour(con: duckdb.DuckDBPyConnection, hour: str, hour_files: list[Path]
     if con.sql("SELECT count(*) FROM rejects").fetchone()[0]:
         con.execute(f"COPY rejects TO '{stage_dir / f'rejects-{hour}.parquet'}' ({PARQUET_OPTS})")
     # Free the hour's text before the next hour is read.
-    con.execute(
-        "DROP VIEW parsed; DROP TABLE hour_repeats; DROP TABLE keep_rows; DROP TABLE rejects; "
-        "DROP TABLE file_stats; DROP TABLE classified"
-    )
+    _drop_hour(con)
 
 
 def _copy_atomic(con: duckdb.DuckDBPyConnection, query: str, target: Path, options: str) -> Path:
@@ -299,13 +363,16 @@ def day_counts(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
     Returns:
         Count fields for the manifest.
     """
-    lines, rejected, kept = con.sql("SELECT sum(lines), sum(rejected), sum(kept) FROM stats").fetchone()
+    lines, rejected, bad_values, kept = con.sql(
+        "SELECT sum(lines), sum(rejected), sum(bad_values), sum(kept) FROM stats"
+    ).fetchone()
     across = con.sql("SELECT count(*) FROM later_copy").fetchone()[0]
     by_event = dict(con.sql("SELECT event_type, count(*) FROM pq GROUP BY ALL ORDER BY ALL").fetchall())
     raw_payloads = con.sql("SELECT count(*) FROM pq WHERE payload_raw IS NOT NULL").fetchone()[0]
     return {
         "raw_lines": int(lines),
         "rejected": int(rejected),
+        "rejected_bad_values": int(bad_values),
         "repeats_removed": int(lines - rejected - kept + across),
         "rows": sum(by_event.values()),
         "rows_by_event_type": by_event,
@@ -336,8 +403,15 @@ def convert_day(
     started = time.monotonic()
     con = connect(memory_limit, threads, stage_dir / "duckdb_tmp")
     try:
+        bad_values = 0
         for hour, hour_files in hours.items():
-            stage_hour(con, hour, hour_files, stage_dir)
+            bad_values += stage_hour(con, hour, hour_files, stage_dir)
+            if bad_values > MAX_BAD_VALUE_LINES:
+                msg = (
+                    f"{bad_values} lines up to {hour} hold values that do not fit their column types "
+                    f"(limit {MAX_BAD_VALUE_LINES}): has the feed's format changed?"
+                )
+                raise TooManyBadValuesError(msg)
             logger.debug("Staged %s: %d files", hour, len(hour_files))
         logger.info("Staged %d hours after %.0f s", len(hours), time.monotonic() - started)
         result = write_day(con, stage_dir, out_dir, day)

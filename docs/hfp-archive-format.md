@@ -146,8 +146,9 @@ Rebuild columns, which make the raw lines restorable byte for byte (see [Rebuild
 
 - `line` and `stop` are VARCHAR because the feed sends them both as numbers and as strings. `spd` is
   sent both as an integer and a float.
-- Casts are strict: a value that does not fit its type stops the conversion of the day. The fix is a new
-  schema version, never a silent NULL.
+- Casts are strict: a value that does not fit its type never becomes a silent NULL. Its whole line is
+  rejected (see [Conversion rules](#conversion-rules)); more than 100 such lines in a day stop the
+  conversion, because the feed's format has then changed. The fix for that is a new schema version.
 - `spd`, `acc`, `lat` and `lon` store the float `-0.0` as `0.0`. DuckDB's Parquet dictionary treats the
   two as one value and keeps whichever it saw first, so the sign could otherwise flip silently (and
   `hash()`, which check C4 uses, does not tell them apart). The sign lives on in `payload_shape` (`z`).
@@ -180,7 +181,11 @@ the rebuilt files.
    starts `/hfp/v2/journey/`. The payload is a JSON object with exactly one key.
 2. **Rejects:** every other non-empty line is written verbatim with its source file name and line
    number to `_rejects.json.gz` (JSON lines: `{"source_file": ..., "line_no": ..., "line": ...}`).
-   Rejects never stop the day, but their count is in the manifest and must be reviewed.
+   Rejects do not stop the day, but their count is in the manifest and must be reviewed. A valid line with
+   a value that does not fit its column type is rejected the same way, up to 100 lines per day. The feed
+   sends a corrupted message now and then, e.g. `"tst": "2025-04-18T21:25:09.?54Z"` (one line on each of
+   2025-04-18, 2025-04-27 and 2026-02-21). `counts.rejected_bad_values` in the manifest says how many of
+   the rejects these are; manifests written before 2027 may lack the field.
 3. **Repeats:** lines with identical bytes (compared by their 128-bit MD5) are kept once as a row: the
    first copy in file order of the earliest receive hour. Every other copy goes to `_repeats.parquet`
    with its source file and line number (`source_file`, `line_no`, `back`, `line`): a copy in the same
@@ -191,7 +196,9 @@ the rebuilt files.
    four times in a row. Their count is in the manifest.
 4. **Empty lines** are ignored and not counted.
 5. **Unexpected files:** a file in a day directory that does not match
-   `<route>-YYYY-MM-DDTHH.txt[.gz]` with the directory's date stops the day.
+   `<route>-YYYY-MM-DDTHH.txt[.gz]` with the directory's date stops the day. The route comes from the
+   topic as it is, so it may be empty (`-2025-05-25T18.txt.gz`) or hold spaces or, when corrupted, control
+   characters (2026-10-12).
 
 ## Raw archive (tar)
 
@@ -221,7 +228,7 @@ Written last, after all checks have passed, via a temporary name and an atomic r
   "rejects": null,
   "repeats": {"path": "_repeats.parquet", "size": 1234, "sha256": "..."},
   "raw_archive": {"path": "hsl/hfp-raw/2025/03/11/hfp-raw-2025-03-11.tar", "size": 0, "sha256": "...", "members": 3468},
-  "counts": {"raw_lines": 37888592, "rejected": 0, "repeats_removed": 50865, "rows": 37837727,
+  "counts": {"raw_lines": 37888592, "rejected": 0, "rejected_bad_values": 0, "repeats_removed": 50865, "rows": 37837727,
              "rows_by_event_type": {"VP": 34873500}, "rows_with_payload_raw": 0},
   "checks": {"C1 line balance": {"ok": true}, "...": {}, "C8 raw rebuild": {"ok": true}},
   "all_checks_ok": true,
@@ -249,7 +256,7 @@ All of these must pass; C8 must pass as well for a day that keeps no raw tar. C1
 | C4 content fingerprint | the order-independent sum of row hashes of the rows meant to be written equals that of the rows read back |
 | C5 raw tar | every tar member's SHA-256 equals the SHA-256 of the original file, and the member list equals the day's file list |
 | C6 storage read-back | the SHA-256 of every file uploaded to the storage box (or Azure) is read back from there and equals the local one |
-| C7 interim sanity | per interim route group, the interim GeoParquet holds no more VP rows than the raw files hold VP lines (repeats included, as the interim builder saw them), and VP rows plus other-message lines are no more than the raw lines; otherwise interim has data that raw lacks, and the day stops for review. Interim row counts come from the Parquet footers, read on the server |
+| C7 interim sanity | per interim route group, the interim GeoParquet holds no more VP rows than the raw files hold VP lines (repeats and lines rejected for a bad value included, as the interim builder saw them), and VP rows plus other-message lines are no more than the raw lines; otherwise interim has data that raw lacks, and the day stops for review. Interim row counts come from the Parquet footers, read on the server |
 | C8 raw rebuild | for every source file, the SHA-256 of its decompressed content equals that of the content rebuilt from the Parquet rows, repeats and rejects as read back |
 
 A negative test confirmed that C1-C4 catch a removed row, and that C4 catches a single changed value,

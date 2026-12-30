@@ -171,6 +171,10 @@ def test_remote_output_parsers() -> None:
     ls = "total 8\ndrwxr-xr-x 2 u g 4096 1700000000 .\n-rw-r--r-- 1 u g 12 1700000001 1001 5-x.txt.gz\n"
     [entry] = parse_ls_output(ls)
     assert (entry.name, entry.size, entry.mtime, entry.is_dir) == ("1001 5-x.txt.gz", 12, 1700000001, False)
+    # A corrupted route can hold a control character that str.splitlines() takes for a line break.
+    odd = "4\x1d70-x.txt.gz"
+    assert parse_sha256_output(f"{sha}  root/d/{odd}\n", "root/d/") == {odd: sha}
+    assert [e.name for e in parse_ls_output(f"-rw-r--r-- 1 u g 12 1700000001 {odd}\n")] == [odd]
     assert check_safe("hsl/hfp/dt=2026-01-05") == "hsl/hfp/dt=2026-01-05"
     for bad in ("raw/all/../x", "raw/all/a b", "raw/$(rm)"):
         with pytest.raises(ValueError, match="unsafe"):
