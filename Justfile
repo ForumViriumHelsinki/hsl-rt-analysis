@@ -189,6 +189,14 @@ archive-replica-status:
 sirius-bench *args:
     uv run --script exploration/sirius_benchmark.py "$@"
 
+# The HFP demo (docs/hfp-demo.md): a punctuality report or a Marey chart, read from Azure or a local
+# directory, e.g. `just demo-run report --day 2026-01-05 --compare 2026-01-03` or
+# `just demo-run marey --source local --data-dir ~/hfp-demo-data/hsl/hfp --day 2026-01-03 --route 1500`.
+[doc('Run the HFP demo, e.g. just demo-run report --day 2026-01-05 --compare 2026-01-03')]
+[group('project')]
+demo-run *args:
+    uv run hfp-demo "$@"
+
 # Follow the bulk run's log.
 [group('project')]
 archive-log:
