@@ -150,6 +150,17 @@ from there.
   than the raw files (C7 fails). It stays `needs_review` and keeps its original layout. Without the
   state database, run with `--from 2025-03-12`.
 
+## Corrupted messages
+
+A line with a value that does not fit its column type, such as a timestamp with a corrupted digit, goes
+verbatim to the day's `_rejects.json.gz`, and the day converts as usual. The hour is staged twice then: the
+fast strict pass stops at the value, and a second pass tests every value. The log names the files, `just
+archive report` lists the days with rejected lines, and C8 proves that the files still rebuild exactly. More
+than 100 such lines in a day (`TooManyBadValuesError`) stop the day: check whether the feed's format changed.
+
+Days that failed on such lines or on odd file names before this was handled finish with
+`just archive retry <day> ...` followed by a normal run.
+
 ## Before purging `_superseded/`
 
 The storage box has 1.2 TB free and is shared with other projects. The new files take roughly

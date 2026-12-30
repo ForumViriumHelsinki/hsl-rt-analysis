@@ -4,10 +4,15 @@
 --
 -- Variables the runner sets before executing this file:
 --   src      list of the hour's raw files, <route>-YYYY-MM-DDTHH.txt[.gz]
+-- Macro the runner creates before executing this file:
+--   fits(f, geohash_level)  whether every value of the payload object f, and the topic's geohash level, fits
+--                           its column type. Normally just `true`, so that a value that does not fit aborts the
+--                           strict casts below; the runner then stages the hour again with the real test.
 --
 -- Creates in the connection:
 --   file_stats    per source file: lines read, rejected and kept (the C1/C2 reference)
---   rejects       lines that do not parse, verbatim with their source file and line number
+--   rejects       lines that do not parse or hold a value that does not fit its column type, verbatim with
+--                 their source file and line number
 --   hour_repeats  exact repeats inside the hour with their source file and line number: as the distance
 --                 back to the kept copy in the same file, or verbatim
 --   parsed        one row per distinct valid line of the hour: the archive columns (except payload_raw,
@@ -34,7 +39,7 @@ CREATE OR REPLACE TEMP VIEW raw_lines AS
 SELECT
     a.rowid AS rid,
     a.source_file,
-    regexp_extract(a.source_file, '^(.+)-(\d{4}-\d{2}-\d{2}T\d{2})\.txt(\.gz)?$', 1) AS file_route,
+    regexp_extract(a.source_file, '^(.*)-(\d{4}-\d{2}-\d{2}T\d{2})\.txt(\.gz)?$', 1) AS file_route,
     strptime(regexp_extract(a.source_file, '-(\d{4}-\d{2}-\d{2}T\d{2})\.txt(\.gz)?$', 1), '%Y-%m-%dT%H')::TIMESTAMPTZ
         AS file_hour,
     (a.rowid - f.first_rid)::INTEGER AS line_no,
@@ -54,16 +59,23 @@ WITH s AS (
         CASE WHEN sep > 0 THEN string_split(substr(line, 1, sep - 1), '/') END AS lv,
         CASE WHEN sep > 0 THEN substr(line, sep + 1) END AS payload
     FROM s
+), u AS (
+    SELECT *, CASE WHEN json_valid(payload) THEN json_extract(payload, '$.*')[1] END AS f FROM t
+), w AS (
+    SELECT *,
+        -- SQL does not short-circuit AND, so the JSON functions only see text that json_valid accepted.
+        coalesce(
+            len(lv) IN (19, 20) AND lv[2] = 'hfp' AND lv[3] = 'v2' AND lv[4] = 'journey'
+            AND CASE WHEN json_valid(payload)
+                     THEN json_type(payload) = 'OBJECT' AND len(json_keys(payload)) = 1 ELSE false END,
+            false) AS wellformed
+    FROM u
 )
 SELECT rid, source_file, file_route, file_hour, line_no, line, sep, lv[6] AS topic_event,
-    -- SQL does not short-circuit AND, so the JSON functions only see text that json_valid accepted.
-    coalesce(
-        len(lv) IN (19, 20) AND lv[2] = 'hfp' AND lv[3] = 'v2' AND lv[4] = 'journey'
-        AND CASE WHEN json_valid(payload)
-                 THEN json_type(payload) = 'OBJECT' AND len(json_keys(payload)) = 1 ELSE false END,
-        false) AS valid,
+    wellformed,
+    CASE WHEN wellformed THEN fits(f, nullif(lv[15], '')) ELSE false END AS valid,
     md5_number(line) AS line_md5
-FROM t;
+FROM w;
 DROP VIEW raw_lines;
 DROP TABLE all_lines;
 
@@ -76,8 +88,10 @@ SELECT source_file, file_route, file_hour,
     count(*) AS lines,
     count(*) FILTER (NOT valid) AS rejected,
     count(DISTINCT line_md5) FILTER (valid) AS kept,
-    -- Valid VP lines, repeats included: what the interim files were built from (check C7).
-    count(*) FILTER (valid AND topic_event = 'vp') AS vp_lines
+    -- Well-formed lines rejected because a value does not fit its column type.
+    count(*) FILTER (wellformed AND NOT valid) AS bad_values,
+    -- Well-formed VP lines, repeats included: what the interim files were built from (check C7).
+    count(*) FILTER (wellformed AND topic_event = 'vp') AS vp_lines
 FROM classified GROUP BY ALL;
 
 -- 3. One copy per distinct line: the first one in file order. The others are kept verbatim as repeats.
@@ -96,11 +110,11 @@ SELECT c.source_file, c.line_no,
 FROM classified c JOIN k USING (line_md5)
 WHERE c.valid AND c.rid NOT IN (SELECT id FROM keep_rows);
 
--- 4. Parse. Casts are strict on purpose: a value that does not fit its type aborts the run instead of
---    being silently dropped. Keys not listed below are kept verbatim in payload_unmapped.
---    payload_shape records the key order and the JSON type of every key (z = the float -0.0, S = a timestamp
---    without milliseconds), so the payload text can be rebuilt
---    from the typed columns; payload_raw keeps the original payload text of the rows where it cannot be.
+-- 4. Parse. Casts are strict on purpose: a value that does not fit its type aborts the statement instead of
+--    being silently dropped (the runner builds fits() from the casts of the values of f below). Keys not
+--    listed below are kept verbatim in payload_unmapped. payload_shape records the key order and the JSON
+--    type of every key (z = the float -0.0, S = a timestamp without milliseconds), so the payload text can
+--    be rebuilt from the typed columns; payload_raw keeps the original payload text of the rows where it cannot be.
 CREATE OR REPLACE TEMP VIEW parsed AS
 WITH d AS (
     SELECT file_hour, source_file, line_no, line_md5, line, sep
