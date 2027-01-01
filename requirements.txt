@@ -99,7 +99,7 @@ narwhals==2.31.0
     #   scikit-learn
 nest-asyncio==1.6.0
     # via dash
-numpy==2.5.5
+numpy==2.6.0
     # via
     #   hsl-rt-analysis (pyproject.toml)
     #   contourpy
